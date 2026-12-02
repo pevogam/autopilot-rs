@@ -61,6 +61,9 @@ Desktop operations panic with an explanatory message if access is denied or
 the backend fails. Out-of-bounds mouse moves and captures still return
 `MouseError::OutOfBounds` and `ImageError::Limits`, respectively.
 
+Wayland alerts prefer `zenity` when installed, with the existing Linux dialog
+programs as fallbacks. Alerts do not need a portal permission session.
+
 The public API and its synchronous function signatures are unchanged. Input uses
 the RemoteDesktop portal's D-Bus notification methods; screen capture consumes
 CPU-readable RGB/BGR frames from PipeWire. Each synchronous screenshot or cursor

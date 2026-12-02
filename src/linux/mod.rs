@@ -94,6 +94,20 @@ pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     dispatch!(capture_screen_portion, rect)
 }
 
+#[cfg(feature = "wayland")]
+pub(crate) fn wayland_alert(
+    title: &str,
+    msg: &str,
+    default_button: &str,
+    cancel_button: Option<&str>,
+) -> Option<crate::alert::Response> {
+    if backend() == Backend::Wayland {
+        wayland::alert(title, msg, default_button, cancel_button)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

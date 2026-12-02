@@ -142,6 +142,10 @@ fn system_alert(
     default_button: &str,
     cancel_button: Option<&str>,
 ) -> Option<Response> {
+    #[cfg(feature = "wayland")]
+    if let Some(response) = crate::linux::wayland_alert(title, msg, default_button, cancel_button) {
+        return Some(response);
+    }
     let button_list: &str = &cancel_button
         .map(|cancel_text| format!("{default_button}:2,{cancel_text}:3"))
         .unwrap_or_else(|| format!("{default_button}:2"));
