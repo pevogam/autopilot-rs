@@ -365,6 +365,10 @@ pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
 
 fn capture(rect: Option<Rect>) -> ImageResult<Bitmap> {
     let result = with_desktop(|desktop| {
+        let logical = desktop.size()?;
+        if let Some(rect) = rect {
+            validate_capture_rect(rect, logical)?;
+        }
         let (image, _, logical) = desktop.snapshot(false)?;
         bitmap_from_frame(&image, logical, rect)
     });
@@ -404,17 +408,7 @@ fn bitmap_from_frame(image: &RgbaImage, logical: Size, rect: Option<Rect>) -> io
             Some(scale),
         ));
     };
-    if !Rect::new(Point::ZERO, logical).is_rect_visible(rect)
-        || !rect.size.width.is_finite()
-        || !rect.size.height.is_finite()
-        || rect.size.width <= 0.0
-        || rect.size.height <= 0.0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Capture rectangle lies outside the selected monitor",
-        ));
-    }
+    validate_capture_rect(rect, logical)?;
     let pixels = rect.scaled(scale).round();
     let x = pixels.origin.x as u32;
     let y = pixels.origin.y as u32;
@@ -428,6 +422,22 @@ fn bitmap_from_frame(image: &RgbaImage, logical: Size, rect: Option<Rect>) -> io
     }
     let portion = image::imageops::crop_imm(image, x, y, width, height).to_image();
     Ok(Bitmap::new(DynamicImage::ImageRgba8(portion), Some(scale)))
+}
+
+fn validate_capture_rect(rect: Rect, logical: Size) -> io::Result<()> {
+    if !Rect::new(Point::ZERO, logical).is_rect_visible(rect)
+        || !rect.size.width.is_finite()
+        || !rect.size.height.is_finite()
+        || rect.size.width <= 0.0
+        || rect.size.height <= 0.0
+    {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Capture rectangle lies outside the selected monitor",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
