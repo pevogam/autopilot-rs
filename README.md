@@ -61,14 +61,18 @@ Desktop operations panic with an explanatory message if access is denied or
 the backend fails. Out-of-bounds mouse moves and captures still return
 `MouseError::OutOfBounds` and `ImageError::Limits`, respectively.
 
-Screen capture consumes CPU-readable RGB/BGR frames from PipeWire. Each screenshot
-opens a new consumer stream and waits for a frame, so a previous read's cached
-pixels cannot satisfy it. This adds stream setup cost per read; the portal
-permission session stays open. Captures exclude the cursor. A failed capture
-preserves the input session and held keys and buttons.
+The public API and its synchronous function signatures are unchanged. Input uses
+the RemoteDesktop portal's D-Bus notification methods; screen capture consumes
+CPU-readable RGB/BGR frames from PipeWire. Each synchronous screenshot or cursor
+query opens a new consumer stream and waits for a frame, so a previous read's
+cached pixels or cursor cannot satisfy it. This adds stream setup cost per read;
+the portal permission session stays open. Captures exclude the cursor.
 
-Cursor queries still track positions sent through `mouse::move_to`; external
-pointer movement requires PipeWire cursor metadata support.
+`mouse::location()` reads PipeWire cursor metadata, so it also sees movement from
+physical input devices. Compositors that omit cursor metadata cannot support
+`mouse::location()` or `smooth_move()`; these functions panic with an explanation
+instead of returning a guessed position. A failed capture preserves the input
+session and held keys and buttons.
 
 If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission

@@ -1,6 +1,7 @@
 //! One fresh PipeWire read per synchronous query. Reusing the permission session
 //! does not mean reusing an image captured before the caller's latest input.
 //! All PipeWire objects stay on their own thread.
+use crate::geometry::Point;
 use image::RgbaImage;
 use pipewire::{self as pw, spa};
 use spa::{param::video::VideoFormat, pod::Pod};
@@ -18,7 +19,9 @@ use std::{
 #[derive(Default)]
 struct State {
     image: Option<Arc<RgbaImage>>,
+    cursor: Option<Point>,
     error: Option<String>,
+    cursor_required: bool,
 }
 
 #[derive(Default)]
@@ -42,8 +45,19 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn start(fd: OwnedFd, node: u32, serial: Option<u64>) -> io::Result<Self> {
-        let shared = Arc::new(Shared::default());
+    pub(super) fn start(
+        fd: OwnedFd,
+        node: u32,
+        serial: Option<u64>,
+        cursor_required: bool,
+    ) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                cursor_required,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
         let worker = shared.clone();
         let thread = thread::Builder::new()
             .name("autopilot-pipewire".into())
@@ -58,7 +72,7 @@ impl Capture {
         })
     }
 
-    pub(super) fn snapshot(&self) -> io::Result<Arc<RgbaImage>> {
+    pub(super) fn snapshot(&self) -> io::Result<(Arc<RgbaImage>, Option<Point>)> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut state = self
             .shared
@@ -69,8 +83,10 @@ impl Capture {
             if let Some(error) = &state.error {
                 return Err(io::Error::other(format!("PipeWire capture: {error}")));
             }
-            if let Some(image) = &state.image {
-                return Ok(image.clone());
+            if let Some(image) = &state.image
+                && (!state.cursor_required || state.cursor.is_some())
+            {
+                return Ok((image.clone(), state.cursor));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -113,7 +129,7 @@ fn pod_bytes(object: spa::pod::Object) -> io::Result<Vec<u8>> {
 
 fn buffer_parameters() -> io::Result<Vec<Vec<u8>>> {
     use spa::pod::{Property, Value};
-    use spa::utils::SpaTypes;
+    use spa::utils::{Id, SpaTypes};
     // Request mapped system memory, avoiding GPU-specific DMA-BUF imports.
     let buffers = spa::pod::object!(
         SpaTypes::ObjectParamBuffers,
@@ -129,7 +145,16 @@ fn buffer_parameters() -> io::Result<Vec<Vec<u8>>> {
             )))
         )
     );
-    Ok(vec![pod_bytes(buffers)?])
+    let cursor = spa::pod::object!(
+        SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            Value::Id(Id(spa::sys::SPA_META_Cursor))
+        ),
+        Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(16 * 1024))
+    );
+    Ok(vec![pod_bytes(buffers)?, pod_bytes(cursor)?])
 }
 
 fn run(fd: OwnedFd, node: u32, serial: Option<u64>, shared: Arc<Shared>) -> io::Result<()> {
@@ -191,10 +216,20 @@ fn run(fd: OwnedFd, node: u32, serial: Option<u64>, shared: Arc<Shared>) -> io::
         })
         .process(|stream, data| {
             while let Some(mut buffer) = stream.dequeue_buffer() {
+                let cursor = buffer
+                    .find_meta::<spa::buffer::meta::MetaCursor>()
+                    .filter(|cursor| cursor.is_valid())
+                    .map(|cursor| cursor.position())
+                    .filter(|position| position.x >= 0 && position.y >= 0)
+                    .map(|position| Point::new(f64::from(position.x), f64::from(position.y)));
+                if let Some(cursor) = cursor {
+                    data.shared.state.lock().unwrap().cursor = Some(cursor);
+                    data.shared.ready.notify_all();
+                }
                 let Some(plane) = buffer.datas_mut().first_mut() else {
                     continue;
                 };
-                // Ignore buffers without pixels.
+                // Cursor-only updates can contain an empty pixel chunk.
                 if plane.chunk().size() == 0 {
                     if completed(&data.shared) {
                         return;
@@ -289,10 +324,11 @@ fn run(fd: OwnedFd, node: u32, serial: Option<u64>, shared: Arc<Shared>) -> io::
     Ok(())
 }
 
-// Stop after a frame arrives on this newly connected stream.
+// Stop only after a frame (and a current cursor, for location queries) has
+// arrived on this newly connected stream. Cursor-only buffers may arrive later.
 fn completed(shared: &Shared) -> bool {
     let state = shared.state.lock().unwrap();
-    let complete = state.image.is_some();
+    let complete = state.image.is_some() && (!state.cursor_required || state.cursor.is_some());
     if complete {
         shared.stop.store(true, Ordering::Relaxed);
     }
