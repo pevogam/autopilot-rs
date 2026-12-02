@@ -276,6 +276,10 @@ fn system_scroll(direction: ScrollDirection, clicks: u32) {
 mod tests {
     #[test]
     fn test_move_to() {
+        #[cfg(target_os = "linux")]
+        if !crate::linux::x11_test_available() {
+            return;
+        }
         crate::desktop_contract::move_to();
     }
 }

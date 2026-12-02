@@ -80,6 +80,12 @@ If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission
 session without replaying the uncertain event.
 
+The live X11 unit tests skip their desktop checks if no X display is available,
+the server is XWayland, or a different backend is selected. Rust reports these
+runtime skips as `ok`; use `cargo test -- --show-output` to see the reasons. To
+exercise them, run `AUTOPILOT_BACKEND=x11 xvfb-run -a cargo test` (`-a` picks an
+unused display number).
+
 To run the integration test without affecting your desktop, install the
 `pipewire` daemon as well as the build dependencies, then run:
 

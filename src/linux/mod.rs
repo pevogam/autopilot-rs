@@ -100,6 +100,36 @@ pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     dispatch!(capture_screen_portion, rect)
 }
 
+#[cfg(all(test, feature = "x11"))]
+pub(crate) fn x11_test_available() -> bool {
+    use ::x11::xlib;
+
+    if backend() != Backend::X11 {
+        eprintln!("Skipping X11 desktop test: the selected backend is not X11.");
+        return false;
+    }
+    unsafe {
+        let display = xlib::XOpenDisplay(std::ptr::null());
+        if display.is_null() {
+            eprintln!("Skipping X11 desktop test: no X display is available.");
+            return false;
+        }
+        let (mut opcode, mut event, mut error) = (0, 0, 0);
+        let xwayland = xlib::XQueryExtension(
+            display,
+            c"XWAYLAND".as_ptr(),
+            &mut opcode,
+            &mut event,
+            &mut error,
+        ) != 0;
+        xlib::XCloseDisplay(display);
+        if xwayland {
+            eprintln!("Skipping X11 desktop test: XWayland display; use Xvfb for these tests.");
+        }
+        !xwayland
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

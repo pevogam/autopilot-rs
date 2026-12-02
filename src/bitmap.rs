@@ -671,6 +671,10 @@ mod tests {
     #[cfg(any(not(target_os = "linux"), feature = "x11"))]
     #[test]
     fn test_capture_screen_portion() {
+        #[cfg(target_os = "linux")]
+        if !crate::linux::x11_test_available() {
+            return;
+        }
         crate::desktop_contract::capture();
     }
 
