@@ -24,6 +24,10 @@ extern crate rand;
 #[macro_use]
 extern crate quickcheck;
 
+#[cfg(all(test, any(not(target_os = "linux"), feature = "x11")))]
+#[path = "../tests/support/desktop_contract.rs"]
+mod desktop_contract;
+
 #[cfg(target_os = "macos")]
 extern crate objc2;
 #[cfg(target_os = "macos")]

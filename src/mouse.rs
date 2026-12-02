@@ -274,40 +274,8 @@ fn system_scroll(direction: ScrollDirection, clicks: u32) {
 
 #[cfg(all(test, any(not(target_os = "linux"), feature = "x11")))]
 mod tests {
-    use crate::geometry::Point;
-    use crate::mouse;
-    use rand::{rng, RngExt};
-    use crate::screen;
-
     #[test]
     fn test_move_to() {
-        let size = screen::size();
-        let scale = screen::scale();
-        let mut rng = rng();
-        for _ in 0..100 {
-            let x: f64 = rng.random_range(0.0..size.width - 1.0);
-            let y: f64 = rng.random_range(0.0..size.height - 1.0);
-            let target = round_pt_nearest_hundredth(Point::new(x, y));
-            mouse::move_to(target).expect("mouse::move_to call failed");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            let result = mouse::location();
-            assert_eq!(
-                target.scaled(scale).round(),
-                result.scaled(scale).round(),
-                "{} does not map to same pixel as {} for scale {} at size {}",
-                target,
-                result,
-                scale,
-                size
-            );
-        }
-    }
-
-    fn round_nearest_hundredth(x: f64) -> f64 {
-        (x * 100.0).round() / 100.0
-    }
-
-    fn round_pt_nearest_hundredth(pt: Point) -> Point {
-        Point::new(round_nearest_hundredth(pt.x), round_nearest_hundredth(pt.y))
+        crate::desktop_contract::move_to();
     }
 }
