@@ -80,6 +80,13 @@ If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission
 session without replaying the uncertain event.
 
+To run the permission and input recovery test on private D-Bus and Wayland
+servers without affecting your desktop, run:
+
+```sh
+sh tests/run_wayland_tests.sh --no-default-features --features wayland
+```
+
 ## Examples
 
 The following will move the mouse across the screen as a sine wave:
