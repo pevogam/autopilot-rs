@@ -10,30 +10,72 @@ use ashpd::desktop::{
     remote_desktop::{Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions},
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType, Stream},
 };
+use futures_util::{FutureExt, StreamExt};
 use image::ImageResult;
-use std::{io, sync::Mutex};
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
 
 struct Desktop {
     remote: RemoteDesktop,
-    session: Session<RemoteDesktop>,
+    session: Arc<Session<RemoteDesktop>>,
     _cast: Screencast,
     stream: Stream,
     devices: DeviceType,
     last_position: Option<Point>,
+    input_failed: bool,
+    closed: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 impl Desktop {
     async fn open() -> io::Result<Self> {
-        let remote = RemoteDesktop::new().await.map_err(portal_error)?;
-        let cast = Screencast::new().await.map_err(portal_error)?;
-        let session = remote
-            .create_session(Default::default())
+        let connection = ashpd::zbus::Connection::session()
+            .await
+            .map_err(|error| io::Error::other(format!("Wayland session bus: {error}")))?;
+        let remote = RemoteDesktop::with_connection(connection.clone())
             .await
             .map_err(portal_error)?;
+        let cast = Screencast::with_connection(connection)
+            .await
+            .map_err(portal_error)?;
+        let session = Arc::new(
+            remote
+                .create_session(Default::default())
+                .await
+                .map_err(portal_error)?,
+        );
         let result = async {
+            // Poll the watcher through subscription before Start. It owns an
+            // Arc so the signal stream cannot borrow the enclosing Desktop.
+            let watched = session.clone();
+            let subscribed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ready = subscribed.clone();
+            let mut closed: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+                if let Ok(closed_stream) = watched.receive_closed().await {
+                    ready.store(true, std::sync::atomic::Ordering::Relaxed);
+                    futures_util::pin_mut!(closed_stream);
+                    let _ = closed_stream.next().await;
+                }
+            });
+            futures_util::future::poll_fn(|cx| {
+                use std::task::Poll;
+                match closed.as_mut().poll(cx) {
+                    Poll::Ready(()) => Poll::Ready(Err(io::Error::other(
+                        "The Wayland session closed before initialization",
+                    ))),
+                    Poll::Pending if subscribed.load(std::sync::atomic::Ordering::Relaxed) => {
+                        Poll::Ready(Ok(()))
+                    }
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await?;
             remote
                 .select_devices(
-                    &session,
+                    session.as_ref(),
                     SelectDevicesOptions::default()
                         .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER),
                 )
@@ -48,7 +90,7 @@ impl Desktop {
                 CursorMode::HIDDEN
             };
             cast.select_sources(
-                &session,
+                session.as_ref(),
                 SelectSourcesOptions::default()
                     .set_sources(SourceType::MONITOR)
                     .set_multiple(false)
@@ -59,7 +101,7 @@ impl Desktop {
             .response()
             .map_err(portal_error)?;
             let selected = remote
-                .start(&session, None, Default::default())
+                .start(session.as_ref(), None, Default::default())
                 .await
                 .map_err(portal_error)?
                 .response()
@@ -68,17 +110,19 @@ impl Desktop {
                 selected.streams().first().cloned().ok_or_else(|| {
                     io::Error::other("The portal did not grant access to a monitor")
                 })?;
-            Ok::<_, io::Error>((stream, selected.devices()))
+            Ok::<_, io::Error>((stream, selected.devices(), closed))
         }
         .await;
         match result {
-            Ok((stream, devices)) => Ok(Self {
+            Ok((stream, devices, closed)) => Ok(Self {
                 remote,
                 session,
                 _cast: cast,
                 stream,
                 devices,
                 last_position: None,
+                input_failed: false,
+                closed,
             }),
             Err(error) => {
                 let _ = session.close().await;
@@ -126,19 +170,35 @@ fn with_desktop<T>(operation: impl FnOnce(&mut Desktop) -> io::Result<T>) -> io:
     let mut desktop = DESKTOP
         .lock()
         .map_err(|_| io::Error::other("Wayland session lock poisoned"))?;
+    if desktop
+        .as_mut()
+        .is_some_and(|desktop| desktop.closed.as_mut().now_or_never().is_some())
+    {
+        *desktop = None;
+        return Err(io::Error::other(
+            "The Wayland permission session was closed; retry to request a new session",
+        ));
+    }
     if desktop.is_none() {
         *desktop = Some(pollster::block_on(Desktop::open())?);
     }
     let result = operation(desktop.as_mut().unwrap());
-    if result
-        .as_ref()
-        .is_err_and(|error| error.kind() == io::ErrorKind::Other)
-    {
-        // Do not retry input events: a failed call may already have reached the
-        // compositor. Recreate a revoked/disconnected session on the next call.
+    if desktop.as_ref().is_some_and(|desktop| desktop.input_failed) {
         *desktop = None;
     }
     result
+}
+
+fn with_input<T>(operation: impl FnOnce(&mut Desktop) -> io::Result<T>) -> io::Result<T> {
+    with_desktop(|desktop| {
+        let result = operation(desktop);
+        // A failed notification can mean the input session is disconnected.
+        // Never replay it; only a later operation may open a new session.
+        desktop.input_failed = result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::Other);
+        result
+    })
 }
 
 fn expect<T>(result: io::Result<T>) -> T {
@@ -172,10 +232,10 @@ pub(crate) fn location() -> Point {
 }
 
 pub(crate) fn move_to(point: Point) {
-    expect(with_desktop(|desktop| {
+    expect(with_input(|desktop| {
         desktop.require(DeviceType::POINTER)?;
         pollster::block_on(desktop.remote.notify_pointer_motion_absolute(
-            &desktop.session,
+            desktop.session.as_ref(),
             desktop.stream.pipe_wire_node_id(),
             point.x,
             point.y,
@@ -193,10 +253,10 @@ pub(crate) fn toggle_button(button: Button, down: bool) {
         Button::Right => 0x111,
         Button::Middle => 0x112,
     };
-    expect(with_desktop(|desktop| {
+    expect(with_input(|desktop| {
         desktop.require(DeviceType::POINTER)?;
         pollster::block_on(desktop.remote.notify_pointer_button(
-            &desktop.session,
+            desktop.session.as_ref(),
             button,
             key_state(down),
             Default::default(),
@@ -206,12 +266,12 @@ pub(crate) fn toggle_button(button: Button, down: bool) {
 }
 
 pub(crate) fn toggle_key(keysym: u64, down: bool) {
-    expect(with_desktop(|desktop| {
+    expect(with_input(|desktop| {
         desktop.require(DeviceType::KEYBOARD)?;
         let keysym = i32::try_from(keysym)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid keyboard symbol"))?;
         pollster::block_on(desktop.remote.notify_keyboard_keysym(
-            &desktop.session,
+            desktop.session.as_ref(),
             keysym,
             key_state(down),
             Default::default(),
@@ -221,7 +281,7 @@ pub(crate) fn toggle_key(keysym: u64, down: bool) {
 }
 
 pub(crate) fn scroll(direction: ScrollDirection, clicks: u32) {
-    expect(with_desktop(|desktop| {
+    expect(with_input(|desktop| {
         desktop.require(DeviceType::POINTER)?;
         // Chunk very large requests to fit the signed portal argument.
         let mut remaining = clicks;
@@ -232,7 +292,7 @@ pub(crate) fn scroll(direction: ScrollDirection, clicks: u32) {
                 ScrollDirection::Down => count as i32,
             };
             pollster::block_on(desktop.remote.notify_pointer_axis_discrete(
-                &desktop.session,
+                desktop.session.as_ref(),
                 Axis::Vertical,
                 steps,
                 Default::default(),

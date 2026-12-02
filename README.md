@@ -49,6 +49,10 @@ explanation if access is denied or unavailable.
 This first input implementation tracks positions sent through `mouse::move_to`;
 external pointer movement and screen capture require PipeWire integration.
 
+If permission is revoked, the failed operation is not replayed; a later call can
+request a new session. Input notification failures invalidate the permission
+session without replaying the uncertain event.
+
 ## Examples
 
 The following will move the mouse across the screen as a sine wave:
