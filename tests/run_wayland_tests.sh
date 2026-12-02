@@ -1,5 +1,5 @@
 #!/bin/sh
-# Isolate the portal and output server from the real desktop.
+# Isolate the portal, output server, and PipeWire daemon from the real desktop.
 set -eu
 runtime=$(mktemp -d)
 trap 'rm -rf "$runtime"' EXIT HUP INT TERM
