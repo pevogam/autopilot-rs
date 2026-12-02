@@ -86,7 +86,17 @@ pub(crate) fn toggle_key(keysym: u64, down: bool) {
 pub(crate) fn scroll(direction: ScrollDirection, clicks: u32) {
     dispatch!(scroll, direction, clicks)
 }
+pub(crate) fn capture_screen() -> ImageResult<Bitmap> {
+    if backend() == Backend::Disabled {
+        return Err(std::io::Error::other("No Linux desktop backend enabled").into());
+    }
+    dispatch!(capture_screen)
+}
+
 pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
+    if backend() == Backend::Disabled {
+        return Err(std::io::Error::other("No Linux desktop backend enabled").into());
+    }
     dispatch!(capture_screen_portion, rect)
 }
 

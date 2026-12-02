@@ -16,6 +16,7 @@ use image::{DynamicImage, GenericImageView, ImageError, ImageResult, Pixel, Rgba
 #[cfg(any(target_os = "macos", windows))]
 use image::GenericImage;
 use image::error::{LimitError, LimitErrorKind};
+#[cfg(any(target_os = "macos", windows))]
 use crate::screen;
 
 #[cfg(target_os = "macos")]
@@ -438,17 +439,31 @@ const MAX_TOLERANCE_DELTA: f64 = 441.672_955_930_1; // => (3.0f64 * 255.0f64 * 2
 
 /// Returns a screengrab of the entire main display.
 pub fn capture_screen() -> ImageResult<Bitmap> {
-    capture_screen_portion(Rect::new(Point::ZERO, screen::size()))
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::capture_screen()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        capture_screen_portion(Rect::new(Point::ZERO, screen::size()))
+    }
 }
 
 /// Returns a screengrab of the given portion of the main display.
 pub fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
-    if !screen::is_rect_visible(rect) {
-        Err(ImageError::Limits(LimitError::from_kind(
-            LimitErrorKind::DimensionError,
-        )))
-    } else {
-        system_capture_screen_portion(rect)
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::capture_screen_portion(rect)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !screen::is_rect_visible(rect) {
+            Err(ImageError::Limits(LimitError::from_kind(
+                LimitErrorKind::DimensionError,
+            )))
+        } else {
+            system_capture_screen_portion(rect)
+        }
     }
 }
 
@@ -575,11 +590,6 @@ fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     }
 
     Ok(Bitmap::new(img, Some(screen::scale())))
-}
-
-#[cfg(target_os = "linux")]
-fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
-    crate::linux::capture_screen_portion(rect)
 }
 
 #[cfg(target_os = "macos")]

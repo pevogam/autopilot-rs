@@ -206,7 +206,16 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+pub(crate) fn capture_screen() -> ImageResult<Bitmap> {
+    capture_screen_portion(Rect::new(Point::ZERO, size()))
+}
+
 pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
+    if !screen::is_rect_visible(rect) {
+        return Err(ImageError::Limits(image::error::LimitError::from_kind(
+            image::error::LimitErrorKind::DimensionError,
+        )));
+    }
     X_MAIN_DISPLAY.with(|display| {
         let mut scaled_rect = rect.scaled(screen::scale()).round();
         let size_pixels = screen::size().scaled(screen::scale()).round();

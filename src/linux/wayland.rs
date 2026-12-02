@@ -11,7 +11,7 @@ use ashpd::desktop::{
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType, Stream},
 };
 use futures_util::{FutureExt, StreamExt};
-use image::ImageResult;
+use image::{DynamicImage, ImageError, ImageResult, RgbaImage};
 use std::{
     future::Future,
     io,
@@ -19,10 +19,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod capture;
+use capture::Capture;
+
 struct Desktop {
     remote: RemoteDesktop,
     session: Arc<Session<RemoteDesktop>>,
-    _cast: Screencast,
+    cast: Screencast,
     stream: Stream,
     devices: DeviceType,
     last_position: Option<Point>,
@@ -117,7 +120,7 @@ impl Desktop {
             Ok((stream, devices, closed)) => Ok(Self {
                 remote,
                 session,
-                _cast: cast,
+                cast,
                 stream,
                 devices,
                 last_position: None,
@@ -140,6 +143,21 @@ impl Desktop {
                 "The portal did not grant access to this input device",
             ))
         }
+    }
+
+    fn snapshot(&mut self) -> io::Result<(Arc<RgbaImage>, Size)> {
+        let logical = self.size()?;
+        let fd = pollster::block_on(
+            self.cast
+                .open_pipe_wire_remote(self.session.as_ref(), Default::default()),
+        )
+        .map_err(portal_error)?;
+        let capture = Capture::start(
+            fd,
+            self.stream.pipe_wire_node_id(),
+            self.stream.pipewire_serial(),
+        )?;
+        Ok((capture.snapshot()?, logical))
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -217,7 +235,10 @@ pub(crate) fn size() -> Size {
     expect(with_desktop(|desktop| desktop.size()))
 }
 pub(crate) fn scale() -> f64 {
-    1.0
+    expect(with_desktop(|desktop| {
+        let (image, logical) = desktop.snapshot()?;
+        pixel_scale(image.dimensions(), logical)
+    }))
 }
 
 pub(crate) fn location() -> Point {
@@ -304,10 +325,118 @@ pub(crate) fn scroll(direction: ScrollDirection, clicks: u32) {
     }));
 }
 
-pub(crate) fn capture_screen_portion(_rect: Rect) -> ImageResult<Bitmap> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Wayland screen capture requires a PipeWire stream",
-    )
-    .into())
+pub(crate) fn capture_screen() -> ImageResult<Bitmap> {
+    capture(None)
+}
+
+pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
+    capture(Some(rect))
+}
+
+fn capture(rect: Option<Rect>) -> ImageResult<Bitmap> {
+    // Keep portal failures as ImageError instead of going through the infallible
+    // public screen::size/scale functions, which necessarily panic on failure.
+    with_desktop(|desktop| {
+        let (image, logical) = desktop.snapshot()?;
+        bitmap_from_frame(&image, logical, rect)
+    })
+    .map_err(ImageError::IoError)
+}
+
+fn pixel_scale(pixels: (u32, u32), logical: Size) -> io::Result<f64> {
+    if logical.width <= 0.0 || logical.height <= 0.0 || pixels.0 == 0 || pixels.1 == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid monitor dimensions",
+        ));
+    }
+    let scale = f64::from(pixels.0) / logical.width;
+    // The public API represents one uniform scale. Allow the one-pixel
+    // differences caused by fractional scaling, but reject stretched streams.
+    if (f64::from(pixels.1) - logical.height * scale).abs() > 1.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "The screen stream has nonuniform scaling",
+        ));
+    }
+    Ok(scale)
+}
+
+fn bitmap_from_frame(image: &RgbaImage, logical: Size, rect: Option<Rect>) -> io::Result<Bitmap> {
+    let scale = pixel_scale(image.dimensions(), logical)?;
+    let Some(rect) = rect else {
+        return Ok(Bitmap::new(
+            DynamicImage::ImageRgba8(image.clone()),
+            Some(scale),
+        ));
+    };
+    if !Rect::new(Point::ZERO, logical).is_rect_visible(rect)
+        || !rect.size.width.is_finite()
+        || !rect.size.height.is_finite()
+        || rect.size.width <= 0.0
+        || rect.size.height <= 0.0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Capture rectangle lies outside the selected monitor",
+        ));
+    }
+    let pixels = rect.scaled(scale).round();
+    let x = pixels.origin.x as u32;
+    let y = pixels.origin.y as u32;
+    let width = (pixels.size.width as u32).min(image.width().saturating_sub(x));
+    let height = (pixels.size.height as u32).min(image.height().saturating_sub(y));
+    if x >= image.width() || y >= image.height() || width == 0 || height == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Capture rectangle contains no screen pixels",
+        ));
+    }
+    let portion = image::imageops::crop_imm(image, x, y, width, height).to_image();
+    Ok(Bitmap::new(DynamicImage::ImageRgba8(portion), Some(scale)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_fractional_scale_and_clips_last_pixel() {
+        let image = RgbaImage::from_fn(125, 125, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let logical = Size::new(100.0, 100.0);
+        let full = bitmap_from_frame(&image, logical, None).unwrap();
+        assert_eq!(full.scale, 1.25);
+        assert_eq!(full.size, logical);
+        let portion = bitmap_from_frame(
+            &image,
+            logical,
+            Some(Rect::new(Point::new(10.0, 20.0), Size::new(4.0, 8.0))),
+        )
+        .unwrap();
+        assert_eq!(
+            portion.image.to_rgba8(),
+            image::imageops::crop_imm(&image, 13, 25, 5, 10).to_image()
+        );
+        let last = bitmap_from_frame(
+            &image,
+            logical,
+            Some(Rect::new(Point::new(99.0, 99.0), Size::new(1.0, 1.0))),
+        )
+        .unwrap();
+        assert_eq!(last.image.width(), 1);
+        assert_eq!(last.image.height(), 1);
+        assert!(
+            bitmap_from_frame(
+                &image,
+                logical,
+                Some(Rect::new(Point::new(99.0, 99.0), Size::new(2.0, 2.0)))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_nonuniform_scaling() {
+        assert!(pixel_scale((200, 100), Size::new(100.0, 100.0)).is_err());
+    }
 }
