@@ -145,6 +145,8 @@ fn buffer_parameters() -> io::Result<Vec<Vec<u8>>> {
             )))
         )
     );
+    let cursor_header = (std::mem::size_of::<spa::sys::spa_meta_cursor>()
+        + std::mem::size_of::<spa::sys::spa_meta_bitmap>()) as i32;
     let cursor = spa::pod::object!(
         SpaTypes::ObjectParamMeta,
         spa::param::ParamType::Meta,
@@ -152,7 +154,18 @@ fn buffer_parameters() -> io::Result<Vec<Vec<u8>>> {
             spa::sys::SPA_PARAM_META_type,
             Value::Id(Id(spa::sys::SPA_META_Cursor))
         ),
-        Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(16 * 1024))
+        // Producers choose their cursor bitmap size; a fixed size can omit metadata.
+        Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: cursor_header + 64 * 64 * 4,
+                    min: cursor_header + 4,
+                    max: cursor_header + 1024 * 1024 * 4,
+                },
+            )))
+        )
     );
     Ok(vec![pod_bytes(buffers)?, pod_bytes(cursor)?])
 }

@@ -221,7 +221,14 @@ fn run(
                     spa::sys::SPA_PARAM_META_type,
                     Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor))
                 ),
-                spa::pod::Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(16 * 1024))
+                spa::pod::Property::new(
+                    spa::sys::SPA_PARAM_META_size,
+                    Value::Int(
+                        (std::mem::size_of::<spa::sys::spa_meta_cursor>()
+                            + std::mem::size_of::<spa::sys::spa_meta_bitmap>()
+                            + 256 * 256 * 4) as i32,
+                    )
+                )
             ));
             stream
                 .update_params(&mut [
