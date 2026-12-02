@@ -49,3 +49,42 @@ jobs:
     - name: Desktop Test
       if: matrix.os != 'ubuntu-latest'
       run: cargo test --verbose
+
+  linux-backends:
+    name: Linux (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - backend: none
+          features: --no-default-features
+        - backend: wayland
+          features: --no-default-features --features wayland
+        - backend: both
+          features: --all-features
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set Up Toolchain
+      run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+    - name: Install Wayland build dependencies
+      if: matrix.backend != 'none'
+      run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config dbus pipewire
+    - name: Install X11 test dependencies
+      if: matrix.backend == 'both'
+      run: sudo apt-get install -y libxtst-dev xvfb
+    - name: Check library and examples
+      run: cargo check --all-targets ${{ matrix.features }}
+    - name: Lint
+      run: cargo clippy --all-targets ${{ matrix.features }} -- -D warnings
+    - name: Test without a desktop
+      if: matrix.backend != 'both'
+      run: cargo test ${{ matrix.features }}
+    - name: Test both backends with a virtual X server
+      if: matrix.backend == 'both'
+      run: AUTOPILOT_BACKEND=x11 xvfb-run --auto-servernum cargo test --all-features
+    - name: Test Wayland desktop contracts on private servers
+      if: matrix.backend != 'none'
+      run: sh tests/run_wayland_tests.sh ${{ matrix.features }}
