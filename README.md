@@ -80,12 +80,17 @@ If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission
 session without replaying the uncertain event.
 
-To run the permission and input recovery test on private D-Bus and Wayland
-servers without affecting your desktop, run:
+To run the integration test without affecting your desktop, install the
+`pipewire` daemon as well as the build dependencies, then run:
 
 ```sh
 sh tests/run_wayland_tests.sh --no-default-features --features wayland
 ```
+
+The script starts a private bus and uses a test Wayland output server and a real
+PipeWire producer/consumer. It runs the same mouse and capture contracts as X11,
+plus freshness, resolution/scale changes, permission recovery, and corrupt-frame
+checks. No real desktop permission dialog or input device is involved.
 
 ## Examples
 

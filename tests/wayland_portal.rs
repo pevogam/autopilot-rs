@@ -12,6 +12,11 @@ use std::{
 };
 
 use autopilot::{bitmap, geometry, mouse, screen};
+use image::GenericImageView;
+#[path = "support/desktop_contract.rs"]
+mod desktop_contract;
+#[path = "support/pipewire_source.rs"]
+mod pipewire_source;
 #[path = "support/wayland_display.rs"]
 mod wayland_display;
 
@@ -25,8 +30,11 @@ struct State {
     deny: bool,
     events: Vec<String>,
     last_session: String,
+    fail_capture: bool,
     fail_input: bool,
     metadata: bool,
+    source: Option<Arc<pipewire_source::Source>>,
+    content: Arc<Mutex<pipewire_source::Content>>,
 }
 
 struct Remote(Arc<Mutex<State>>);
@@ -151,7 +159,7 @@ impl Remote {
                 Variant::new((0_i32, 0_i32)).try_into().unwrap(),
             ),
         ]);
-        let node = 42_u32;
+        let node = self.0.lock().unwrap().source.as_ref().unwrap().node;
         let streams = Variant::new(vec![(node, properties)]).try_into().unwrap();
         respond(
             connection,
@@ -188,6 +196,7 @@ impl Remote {
         y: f64,
     ) {
         let mut state = self.0.lock().unwrap();
+        state.content.lock().unwrap().cursor = (x, y);
         state.events.push(format!("move {stream} {x} {y}"));
     }
     fn notify_pointer_button(
@@ -262,7 +271,18 @@ impl Cast {
         _session: ObjectPath<'_>,
         _options: Options,
     ) -> zbus::fdo::Result<zbus::wire::OwnedFd> {
-        Err(zbus::fdo::Error::Failed("Mock capture unavailable".into()))
+        let state = self.0.lock().unwrap();
+        if state.fail_capture {
+            Err(zbus::fdo::Error::Failed("Mock capture unavailable".into()))
+        } else {
+            state
+                .source
+                .as_ref()
+                .unwrap()
+                .connect()
+                .map(Into::into)
+                .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
+        }
     }
 }
 
@@ -281,8 +301,15 @@ fn preserves_api_and_manages_permission_sessions_internally() {
     }));
     let _outputs =
         wayland_display::Server::start(&runtime.join("wayland-test"), geometry.clone()).unwrap();
+    let content = Arc::new(Mutex::new(pipewire_source::Content::default()));
+    let source = Arc::new(
+        pipewire_source::Source::start(&runtime, geometry.clone(), content.clone()).unwrap(),
+    );
     let state = Arc::new(Mutex::new(State {
         deny: true,
+        fail_capture: true,
+        source: Some(source.clone()),
+        content: content.clone(),
         ..Default::default()
     }));
     let server = pollster::block_on(
@@ -327,7 +354,7 @@ fn preserves_api_and_manages_permission_sessions_internally() {
     assert_eq!(
         state.lock().unwrap().events,
         [
-            "move 42 25 30",
+            &format!("move {} 25 30", source.node),
             "button 272 1",
             "button 272 0",
             "scroll 0 3",
@@ -377,6 +404,72 @@ fn preserves_api_and_manages_permission_sessions_internally() {
     mouse::toggle(mouse::Button::Left, false);
     assert_eq!(state.lock().unwrap().sessions, sessions);
     assert_eq!(state.lock().unwrap().closed, closed);
+    state.lock().unwrap().fail_capture = false;
+
+    desktop_contract::capture();
+    desktop_contract::move_to();
+    // Reads immediately after changes must observe new pixels and cursor metadata.
+    for value in [12, 81, 203] {
+        content.lock().unwrap().color = value;
+        assert_eq!(
+            screen::get_color(geometry::Point::new(10.0, 10.0)).unwrap()[0],
+            value
+        );
+        let point = geometry::Point::new(f64::from(value), 20.0);
+        mouse::move_to(point).unwrap();
+        assert_eq!(
+            mouse::location().scaled(1.25).round(),
+            point.scaled(1.25).round()
+        );
+    }
+    // Resolution and fractional scale changes update bounds without a new portal session.
+    content.lock().unwrap().freeze_format = true;
+    *geometry.lock().unwrap() = wayland_display::Geometry {
+        logical: (640, 480),
+        pixels: (800, 600),
+        rotated: false,
+    };
+    assert_eq!(screen::size(), geometry::Size::new(640.0, 480.0));
+    assert_eq!(screen::scale(), 1.25);
+    // A lagging stream format must not be interpreted as a different desktop scale.
+    assert!(bitmap::capture_screen().is_err());
+    content.lock().unwrap().freeze_format = false;
+    let captured = bitmap::capture_screen().unwrap();
+    assert_eq!(captured.image.dimensions(), (800, 600));
+    assert_eq!(captured.scale, 1.25);
+    // A rotated monitor reports its unrotated hardware mode through wl_output.
+    *geometry.lock().unwrap() = wayland_display::Geometry {
+        logical: (480, 640),
+        pixels: (600, 800),
+        rotated: true,
+    };
+    assert_eq!(screen::size(), geometry::Size::new(480.0, 640.0));
+    assert_eq!(screen::scale(), 1.25);
+    assert_eq!(
+        bitmap::capture_screen().unwrap().image.dimensions(),
+        (600, 800)
+    );
+    *geometry.lock().unwrap() = wayland_display::Geometry {
+        logical: (400, 300),
+        pixels: (800, 600),
+        rotated: false,
+    };
+    assert_eq!(screen::size(), geometry::Size::new(400.0, 300.0));
+    assert_eq!(screen::scale(), 2.0);
+    assert!(mouse::move_to(geometry::Point::new(401.0, 20.0)).is_err());
+    // Holding a key/button survives a capture failure; their releases use the same session.
+    let sessions = state.lock().unwrap().sessions;
+    let closed = state.lock().unwrap().closed;
+    mouse::toggle(mouse::Button::Left, true);
+    autopilot::key::toggle(&autopilot::key::Character('a'), true, &[], 0);
+    content.lock().unwrap().corrupt = true;
+    assert!(bitmap::capture_screen().is_err());
+    mouse::toggle(mouse::Button::Left, false);
+    autopilot::key::toggle(&autopilot::key::Character('a'), false, &[], 0);
+    assert_eq!(state.lock().unwrap().sessions, sessions);
+    assert_eq!(state.lock().unwrap().closed, closed);
+    content.lock().unwrap().corrupt = false;
+    assert!(bitmap::capture_screen().is_ok());
 
     // Input-session errors still recover, without replaying an uncertain event.
     let events = state.lock().unwrap().events.len();
@@ -385,6 +478,6 @@ fn preserves_api_and_manages_permission_sessions_internally() {
     assert_eq!(&state.lock().unwrap().events[events..], ["button 273 1"]);
     assert_eq!(state.lock().unwrap().closed, closed + 1);
     state.lock().unwrap().fail_input = false;
-    assert_eq!(screen::size(), geometry::Size::new(320.0, 240.0));
+    assert_eq!(screen::size(), geometry::Size::new(400.0, 300.0));
     assert_eq!(state.lock().unwrap().sessions, sessions + 1);
 }
