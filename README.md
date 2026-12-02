@@ -60,12 +60,21 @@ query opens a new consumer stream and waits for a frame, so a previous read's
 cached pixels or cursor cannot satisfy it. This adds stream setup cost per read;
 the portal permission session stays open. Captures exclude the cursor.
 
+Logical dimensions come from live Wayland xdg-output events; physical dimensions
+come from the current wl_output mode, accounting for monitor rotation. The
+selected portal monitor must match a unique output by position, or by its initial
+size if no position is available. Resolution and scale changes update screen
+bounds and capture scaling internally. Capture requires frames at the monitor's
+native pixel dimensions. Reads that race a geometry change or receive an old
+stream format retry once and then fail explicitly instead of returning mismatched
+coordinates.
+
 `mouse::location()` reads PipeWire cursor metadata, so it also sees movement from
 physical input devices. Compositors that omit cursor metadata cannot support
 `mouse::location()` or `smooth_move()`; these functions panic with an explanation
-instead of returning a guessed position. Screen capture reports portal/stream
-failures as `ImageError`; capture failures preserve the input session and held
-keys/buttons.
+instead of returning a guessed position. The compositor must provide xdg-output
+logical monitor geometry. Screen capture reports portal/stream failures as
+`ImageError`; capture failures preserve the input session and held keys/buttons.
 
 If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission
