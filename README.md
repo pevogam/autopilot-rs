@@ -53,14 +53,19 @@ left. The desktop must provide RemoteDesktop and ScreenCast portal backends.
 Existing input/screen functions that cannot return an error panic with an
 explanation if access is denied or unavailable.
 
-Screen capture consumes CPU-readable RGB/BGR frames from PipeWire. Each screenshot
-opens a new consumer stream and waits for a frame, so a previous read's cached
-pixels cannot satisfy it. This adds stream setup cost per read; the portal
-permission session stays open. Captures exclude the cursor. Capture failures
-return `ImageError` and preserve the input session and held keys/buttons.
+The public API and its synchronous function signatures are unchanged. Input uses
+the RemoteDesktop portal's D-Bus notification methods; screen capture consumes
+CPU-readable RGB/BGR frames from PipeWire. Each synchronous screenshot or cursor
+query opens a new consumer stream and waits for a frame, so a previous read's
+cached pixels or cursor cannot satisfy it. This adds stream setup cost per read;
+the portal permission session stays open. Captures exclude the cursor.
 
-Cursor queries still track positions sent through `mouse::move_to`; external
-pointer movement requires PipeWire cursor metadata support.
+`mouse::location()` reads PipeWire cursor metadata, so it also sees movement from
+physical input devices. Compositors that omit cursor metadata cannot support
+`mouse::location()` or `smooth_move()`; these functions panic with an explanation
+instead of returning a guessed position. Screen capture reports portal/stream
+failures as `ImageError`; capture failures preserve the input session and held
+keys/buttons.
 
 If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission

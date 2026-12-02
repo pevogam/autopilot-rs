@@ -28,7 +28,7 @@ struct Desktop {
     cast: Screencast,
     stream: Stream,
     devices: DeviceType,
-    last_position: Option<Point>,
+    cursor_metadata: bool,
     input_failed: bool,
     closed: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
@@ -113,17 +113,22 @@ impl Desktop {
                 selected.streams().first().cloned().ok_or_else(|| {
                     io::Error::other("The portal did not grant access to a monitor")
                 })?;
-            Ok::<_, io::Error>((stream, selected.devices(), closed))
+            Ok::<_, io::Error>((
+                stream,
+                selected.devices(),
+                cursor_mode == CursorMode::METADATA,
+                closed,
+            ))
         }
         .await;
         match result {
-            Ok((stream, devices, closed)) => Ok(Self {
+            Ok((stream, devices, cursor_metadata, closed)) => Ok(Self {
                 remote,
                 session,
                 cast,
                 stream,
                 devices,
-                last_position: None,
+                cursor_metadata,
                 input_failed: false,
                 closed,
             }),
@@ -145,7 +150,10 @@ impl Desktop {
         }
     }
 
-    fn snapshot(&mut self) -> io::Result<(Arc<RgbaImage>, Size)> {
+    fn snapshot(
+        &mut self,
+        cursor_required: bool,
+    ) -> io::Result<(Arc<RgbaImage>, Option<Point>, Size)> {
         let logical = self.size()?;
         let fd = pollster::block_on(
             self.cast
@@ -156,8 +164,10 @@ impl Desktop {
             fd,
             self.stream.pipe_wire_node_id(),
             self.stream.pipewire_serial(),
+            cursor_required,
         )?;
-        Ok((capture.snapshot()?, logical))
+        let (image, cursor) = capture.snapshot()?;
+        Ok((image, cursor, logical))
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -236,19 +246,23 @@ pub(crate) fn size() -> Size {
 }
 pub(crate) fn scale() -> f64 {
     expect(with_desktop(|desktop| {
-        let (image, logical) = desktop.snapshot()?;
+        let (image, _, logical) = desktop.snapshot(false)?;
         pixel_scale(image.dimensions(), logical)
     }))
 }
 
 pub(crate) fn location() -> Point {
     expect(with_desktop(|desktop| {
-        desktop.last_position.ok_or_else(|| {
-            io::Error::new(
+        if !desktop.cursor_metadata {
+            return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "The cursor position is unavailable until a mouse move has been sent",
-            )
-        })
+                "The compositor does not support cursor metadata; mouse::location and smooth_move are unavailable",
+            ));
+        }
+        let (image, cursor, logical) = desktop.snapshot(true)?;
+        let scale = pixel_scale(image.dimensions(), logical)?;
+        cursor.map(|point| point.scaled(1.0 / scale)).ok_or_else(|| io::Error::new(
+            io::ErrorKind::Unsupported, "The compositor has not supplied a visible cursor position for the selected monitor"))
     }))
 }
 
@@ -263,7 +277,6 @@ pub(crate) fn move_to(point: Point) {
             Default::default(),
         ))
         .map_err(portal_error)?;
-        desktop.last_position = Some(point);
         Ok(())
     }));
 }
@@ -337,7 +350,7 @@ fn capture(rect: Option<Rect>) -> ImageResult<Bitmap> {
     // Keep portal failures as ImageError instead of going through the infallible
     // public screen::size/scale functions, which necessarily panic on failure.
     with_desktop(|desktop| {
-        let (image, logical) = desktop.snapshot()?;
+        let (image, _, logical) = desktop.snapshot(false)?;
         bitmap_from_frame(&image, logical, rect)
     })
     .map_err(ImageError::IoError)
