@@ -86,6 +86,10 @@ pub(crate) fn toggle_key(keysym: u64, down: bool) {
 pub(crate) fn scroll(direction: ScrollDirection, clicks: u32) {
     dispatch!(scroll, direction, clicks)
 }
+pub(crate) fn capture_screen() -> ImageResult<Bitmap> {
+    dispatch!(capture_screen)
+}
+
 pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     dispatch!(capture_screen_portion, rect)
 }
@@ -93,6 +97,14 @@ pub(crate) fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(feature = "x11", feature = "wayland")))]
+    #[test]
+    fn capture_requires_a_desktop_backend() {
+        let rect = Rect::new(Point::ZERO, Size::new(1.0, 1.0));
+        assert!(std::panic::catch_unwind(capture_screen).is_err());
+        assert!(std::panic::catch_unwind(|| capture_screen_portion(rect)).is_err());
+    }
 
     #[test]
     fn selects_session_backend_and_honors_override() {

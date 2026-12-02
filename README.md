@@ -11,7 +11,8 @@ Python. For more information, see the
 [README](https://github.com/autopilot-rs/autopy#autopy-introduction-and-tutorial)
 on that repo.
 
-Currently supported on macOS, Windows, and X11 with the XTest extension.
+Currently supported on macOS, Windows, X11 with the XTest extension, and
+Wayland desktops providing RemoteDesktop and ScreenCast portals.
 
 Builds use Rust 1.98.1, selected by `rust-toolchain.toml`.
 
@@ -24,9 +25,9 @@ Disable default features to build without X11 or its development libraries:
 autopilot = { version = "0.4.1", default-features = false }
 ```
 
-Without a desktop backend, bitmap processing is available, while desktop input
-and screen queries panic with an explanatory message. No public API changes are
-needed to select a backend.
+Without a desktop backend, bitmap processing is available, while desktop input,
+screen queries, and screen capture panic with an explanatory message. No public
+API changes are needed to select a backend.
 
 On Linux, `cargo test` automatically runs the live X11 screenshot and mouse
 tests in private Xvfb processes. Install Xvfb, its `xvfb-run` wrapper, and
@@ -35,7 +36,8 @@ including on a Wayland desktop. These tests exercise the X11 backend.
 If any of these tools is missing at build time, revelant tests are marked
 `ignored`; changes to `PATH` or the tools trigger a new availability check.
 
-The optional `wayland` feature enables portal-based keyboard and mouse input:
+The optional `wayland` feature enables portal-based keyboard/mouse input and
+PipeWire screen capture:
 
 ```toml
 autopilot = { version = "0.4.1", default-features = false, features = ["wayland"] }
@@ -45,16 +47,28 @@ With both features enabled, Wayland sessions select the Wayland backend and X11
 sessions select X11. Set `AUTOPILOT_BACKEND=x11` or `AUTOPILOT_BACKEND=wayland` to
 override detection. Selection is fixed on the first desktop operation.
 
+Wayland builds need PipeWire 0.3.44 or newer, its development headers, libclang,
+and pkg-config. On Debian/Ubuntu install `libpipewire-0.3-dev`, `libclang-dev`, and
+`pkg-config`; on Fedora install `pipewire-devel`, `clang`, and `pkgconf-pkg-config`.
+To support both desktops, keep default features and add `features = ["wayland"]`.
+
 The first Wayland desktop operation opens a desktop-portal permission dialog to
 share one monitor and allow keyboard/mouse control. The library keeps that
 session internally; existing callers do not need initialization or session APIs.
 The selected monitor acts as the main display and coordinates start at its top
 left. The desktop must provide RemoteDesktop and ScreenCast portal backends.
-Existing input/screen functions that cannot return an error panic with an
-explanation if access is denied or unavailable.
+Desktop operations panic with an explanatory message if access is denied or
+the backend fails. Out-of-bounds mouse moves and captures still return
+`MouseError::OutOfBounds` and `ImageError::Limits`, respectively.
 
-This first input implementation tracks positions sent through `mouse::move_to`;
-external pointer movement and screen capture require PipeWire integration.
+Screen capture consumes CPU-readable RGB/BGR frames from PipeWire. Each screenshot
+opens a new consumer stream and waits for a frame, so a previous read's cached
+pixels cannot satisfy it. This adds stream setup cost per read; the portal
+permission session stays open. Captures exclude the cursor. A failed capture
+preserves the input session and held keys and buttons.
+
+Cursor queries still track positions sent through `mouse::move_to`; external
+pointer movement requires PipeWire cursor metadata support.
 
 If permission is revoked, the failed operation is not replayed; a later call can
 request a new session. Input notification failures invalidate the permission
