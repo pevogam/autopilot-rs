@@ -367,10 +367,22 @@ fn capture(rect: Option<Rect>) -> ImageResult<Bitmap> {
     // Keep portal failures as ImageError instead of going through the infallible
     // public screen::size/scale functions, which necessarily panic on failure.
     with_desktop(|desktop| {
+        let logical = desktop.size()?;
+        if let Some(rect) = rect {
+            validate_capture_rect(rect, logical)?;
+        }
         let (image, _, logical) = desktop.snapshot(false)?;
         bitmap_from_frame(&image, logical, rect)
     })
-    .map_err(ImageError::IoError)
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput {
+            ImageError::Limits(image::error::LimitError::from_kind(
+                image::error::LimitErrorKind::DimensionError,
+            ))
+        } else {
+            ImageError::IoError(error)
+        }
+    })
 }
 
 fn pixel_scale(pixels: (u32, u32), logical: Size) -> io::Result<f64> {
@@ -400,17 +412,7 @@ fn bitmap_from_frame(image: &RgbaImage, logical: Size, rect: Option<Rect>) -> io
             Some(scale),
         ));
     };
-    if !Rect::new(Point::ZERO, logical).is_rect_visible(rect)
-        || !rect.size.width.is_finite()
-        || !rect.size.height.is_finite()
-        || rect.size.width <= 0.0
-        || rect.size.height <= 0.0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Capture rectangle lies outside the selected monitor",
-        ));
-    }
+    validate_capture_rect(rect, logical)?;
     let pixels = rect.scaled(scale).round();
     let x = pixels.origin.x as u32;
     let y = pixels.origin.y as u32;
@@ -424,6 +426,22 @@ fn bitmap_from_frame(image: &RgbaImage, logical: Size, rect: Option<Rect>) -> io
     }
     let portion = image::imageops::crop_imm(image, x, y, width, height).to_image();
     Ok(Bitmap::new(DynamicImage::ImageRgba8(portion), Some(scale)))
+}
+
+fn validate_capture_rect(rect: Rect, logical: Size) -> io::Result<()> {
+    if !Rect::new(Point::ZERO, logical).is_rect_visible(rect)
+        || !rect.size.width.is_finite()
+        || !rect.size.height.is_finite()
+        || rect.size.width <= 0.0
+        || rect.size.height <= 0.0
+    {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Capture rectangle lies outside the selected monitor",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
