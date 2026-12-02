@@ -22,6 +22,7 @@ fn run_x11_test(test: &str) -> bool {
         .arg(std::env::current_exe().expect("Could not find the test executable"))
         .args(["--exact", test, "--include-ignored", "--nocapture"])
         .env("AUTOPILOT_XVFB_TEST", test)
+        .env("AUTOPILOT_BACKEND", "x11")
         .output()
         .expect("Linux desktop tests require xvfb-run; install Xvfb and xauth");
     assert!(

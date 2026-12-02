@@ -35,6 +35,27 @@ including on a Wayland desktop. These tests exercise the X11 backend.
 If any of these tools is missing at build time, revelant tests are marked
 `ignored`; changes to `PATH` or the tools trigger a new availability check.
 
+The optional `wayland` feature enables portal-based keyboard and mouse input:
+
+```toml
+autopilot = { version = "0.4.1", default-features = false, features = ["wayland"] }
+```
+
+With both features enabled, Wayland sessions select the Wayland backend and X11
+sessions select X11. Set `AUTOPILOT_BACKEND=x11` or `AUTOPILOT_BACKEND=wayland` to
+override detection. Selection is fixed on the first desktop operation.
+
+The first Wayland desktop operation opens a desktop-portal permission dialog to
+share one monitor and allow keyboard/mouse control. The library keeps that
+session internally; existing callers do not need initialization or session APIs.
+The selected monitor acts as the main display and coordinates start at its top
+left. The desktop must provide RemoteDesktop and ScreenCast portal backends.
+Existing input/screen functions that cannot return an error panic with an
+explanation if access is denied or unavailable.
+
+This first input implementation tracks positions sent through `mouse::move_to`;
+external pointer movement and screen capture require PipeWire integration.
+
 ## Examples
 
 The following will move the mouse across the screen as a sine wave:
