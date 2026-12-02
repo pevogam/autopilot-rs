@@ -444,6 +444,40 @@ fn validate_capture_rect(rect: Rect, logical: Size) -> io::Result<()> {
     }
 }
 
+// Prefer a native GTK dialog on Wayland. The caller retains the existing Linux
+// dialog fallbacks if Zenity is not installed or cannot display the alert.
+pub(super) fn alert(
+    title: &str,
+    msg: &str,
+    default_button: &str,
+    cancel_button: Option<&str>,
+) -> Option<crate::alert::Response> {
+    let mut command = std::process::Command::new("zenity");
+    command
+        .arg(if cancel_button.is_some() {
+            "--question"
+        } else {
+            "--info"
+        })
+        .args([
+            "--title",
+            title,
+            "--text",
+            msg,
+            "--ok-label",
+            default_button,
+            "--no-markup",
+        ]);
+    if let Some(cancel_button) = cancel_button {
+        command.args(["--cancel-label", cancel_button]);
+    }
+    match command.status().ok()?.code()? {
+        0 => Some(crate::alert::Response::Default),
+        1 => Some(crate::alert::Response::Cancel),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
