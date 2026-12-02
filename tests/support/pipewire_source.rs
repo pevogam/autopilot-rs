@@ -22,6 +22,7 @@ use std::{
 pub struct Content {
     pub color: u8,
     pub cursor: (f64, f64),
+    pub hide_cursor: bool,
     pub corrupt: bool,
     pub freeze_format: bool,
 }
@@ -246,7 +247,7 @@ fn run(
             if let Some(cursor) = buffer.find_meta::<WritableCursor>() {
                 // SAFETY: this is producer-owned writable native metadata.
                 let cursor = unsafe { &mut *cursor.0.get() };
-                cursor.id = 1;
+                cursor.id = if content.hide_cursor { 0 } else { 1 };
                 cursor.position.x = (content.cursor.0
                     * (f64::from(geometry.pixels.0) / f64::from(geometry.logical.0)))
                 .round() as i32;

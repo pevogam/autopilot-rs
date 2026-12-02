@@ -92,7 +92,11 @@ impl Capture {
             if remaining.is_zero() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "No PipeWire screen frame received within 5 seconds",
+                    if state.image.is_some() {
+                        "A PipeWire screen frame arrived, but no visible cursor position was received within 5 seconds for the selected monitor"
+                    } else {
+                        "No PipeWire screen frame received within 5 seconds"
+                    },
                 ));
             }
             (state, _) = self

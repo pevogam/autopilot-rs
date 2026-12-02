@@ -422,6 +422,14 @@ fn preserves_api_and_manages_permission_sessions_internally() {
 
     desktop_contract::capture();
     desktop_contract::move_to();
+    // A hidden cursor must not prevent capture or look like a missing video frame.
+    content.lock().unwrap().hide_cursor = true;
+    assert!(bitmap::capture_screen().is_ok());
+    assert_backend_panic(
+        mouse::location,
+        "A PipeWire screen frame arrived, but no visible cursor position",
+    );
+    content.lock().unwrap().hide_cursor = false;
     // Reads immediately after changes must observe new pixels and cursor metadata.
     for value in [12, 81, 203] {
         content.lock().unwrap().color = value;
