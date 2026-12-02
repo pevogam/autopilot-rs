@@ -20,7 +20,9 @@ use std::{
 };
 
 mod capture;
+mod output;
 use capture::Capture;
+use output::{Geometry, Outputs};
 
 struct Desktop {
     remote: RemoteDesktop,
@@ -29,6 +31,7 @@ struct Desktop {
     stream: Stream,
     devices: DeviceType,
     cursor_metadata: bool,
+    outputs: Option<Outputs>,
     input_failed: bool,
     closed: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
@@ -129,6 +132,7 @@ impl Desktop {
                 stream,
                 devices,
                 cursor_metadata,
+                outputs: None,
                 input_failed: false,
                 closed,
             }),
@@ -150,36 +154,49 @@ impl Desktop {
         }
     }
 
+    fn geometry(&mut self) -> io::Result<Geometry> {
+        if self.outputs.is_none() {
+            self.outputs = Some(Outputs::connect(
+                self.stream.position(),
+                self.stream.size(),
+            )?);
+        }
+        self.outputs.as_mut().unwrap().geometry()
+    }
+
     fn snapshot(
         &mut self,
         cursor_required: bool,
     ) -> io::Result<(Arc<RgbaImage>, Option<Point>, Size)> {
-        let logical = self.size()?;
-        let fd = pollster::block_on(
-            self.cast
-                .open_pipe_wire_remote(self.session.as_ref(), Default::default()),
-        )
-        .map_err(portal_error)?;
-        let capture = Capture::start(
-            fd,
-            self.stream.pipe_wire_node_id(),
-            self.stream.pipewire_serial(),
-            cursor_required,
-        )?;
-        let (image, cursor) = capture.snapshot()?;
-        Ok((image, cursor, logical))
+        // A new consumer stream guarantees this read cannot return our old cache.
+        // Capture errors never close the portal session or release held input.
+        for _ in 0..2 {
+            let before = self.geometry()?;
+            let fd = pollster::block_on(
+                self.cast
+                    .open_pipe_wire_remote(self.session.as_ref(), Default::default()),
+            )
+            .map_err(portal_error)?;
+            let capture = Capture::start(
+                fd,
+                self.stream.pipe_wire_node_id(),
+                self.stream.pipewire_serial(),
+                cursor_required,
+            )?;
+            let (image, cursor) = capture.snapshot()?;
+            let after = self.geometry()?;
+            if before == after && image.dimensions() == after.pixels {
+                return Ok((image, cursor, after.size));
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Screen stream does not match the live monitor geometry; retry the read",
+        ))
     }
 
-    fn size(&self) -> io::Result<Size> {
-        match self.stream.size() {
-            Some((width, height)) if width > 0 && height > 0 => {
-                Ok(Size::new(f64::from(width), f64::from(height)))
-            }
-            _ => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "The portal did not provide the monitor's logical size",
-            )),
-        }
+    fn size(&mut self) -> io::Result<Size> {
+        Ok(self.geometry()?.size)
     }
 }
 
@@ -246,8 +263,8 @@ pub(crate) fn size() -> Size {
 }
 pub(crate) fn scale() -> f64 {
     expect(with_desktop(|desktop| {
-        let (image, _, logical) = desktop.snapshot(false)?;
-        pixel_scale(image.dimensions(), logical)
+        let geometry = desktop.geometry()?;
+        pixel_scale(geometry.pixels, geometry.size)
     }))
 }
 
