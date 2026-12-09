@@ -444,6 +444,25 @@ fn preserves_api_and_manages_permission_sessions_internally() {
             point.scaled(1.25).round()
         );
     }
+    // Rounding both logical dimensions must not reject a uniformly scaled monitor.
+    for (logical, pixels, rotated) in [
+        ((614, 1093), (768, 1366), true),
+        ((1093, 614), (1366, 768), false),
+    ] {
+        *geometry.lock().unwrap() = wayland_display::Geometry {
+            logical,
+            pixels,
+            rotated,
+        };
+        assert_eq!(
+            screen::size(),
+            geometry::Size::new(f64::from(logical.0), f64::from(logical.1))
+        );
+        let scale = screen::scale();
+        let captured = bitmap::capture_screen().unwrap();
+        assert_eq!(captured.image.dimensions(), pixels);
+        assert_eq!(captured.scale, scale);
+    }
     // Resolution and fractional scale changes update bounds without a new portal session.
     content.lock().unwrap().freeze_format = true;
     *geometry.lock().unwrap() = wayland_display::Geometry {

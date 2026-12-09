@@ -389,9 +389,11 @@ fn pixel_scale(pixels: (u32, u32), logical: Size) -> io::Result<f64> {
         ));
     }
     let scale = f64::from(pixels.0) / logical.width;
-    // The public API represents one uniform scale. Allow the one-pixel
-    // differences caused by fractional scaling, but reject stretched streams.
-    if (f64::from(pixels.1) - logical.height * scale).abs() > 1.0 {
+    // xdg-output rounds each logical dimension by up to half a unit. Width's
+    // rounding error also affects the expected height through the aspect ratio.
+    let aspect_ratio = f64::from(pixels.1) / f64::from(pixels.0);
+    let rounding_error = 0.5 * (1.0 + aspect_ratio);
+    if (logical.height - logical.width * aspect_ratio).abs() > rounding_error {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "The screen stream has nonuniform scaling",
@@ -514,7 +516,29 @@ mod tests {
     }
 
     #[test]
+    fn accepts_rounding_on_both_logical_dimensions() {
+        for (pixels, logical) in [
+            ((768, 1366), Size::new(614.0, 1093.0)),
+            ((1366, 768), Size::new(1093.0, 614.0)),
+            ((1080, 1920), Size::new(393.0, 698.0)),
+            ((1920, 1080), Size::new(698.0, 393.0)),
+        ] {
+            assert_eq!(
+                pixel_scale(pixels, logical).unwrap(),
+                f64::from(pixels.0) / logical.width
+            );
+        }
+    }
+
+    #[test]
     fn rejects_nonuniform_scaling() {
-        assert!(pixel_scale((200, 100), Size::new(100.0, 100.0)).is_err());
+        for (pixels, logical) in [
+            ((200, 100), Size::new(100.0, 100.0)),
+            ((100, 200), Size::new(100.0, 100.0)),
+            ((768, 1366), Size::new(614.0, 1090.0)),
+            ((1366, 768), Size::new(1090.0, 614.0)),
+        ] {
+            assert!(pixel_scale(pixels, logical).is_err());
+        }
     }
 }
