@@ -15,6 +15,21 @@ Currently supported on macOS, Windows, and X11 with the XTest extension.
 
 Builds use Rust 1.98.1, selected by `rust-toolchain.toml`.
 
+## Coordinates
+
+Screen sizes, mouse positions, capture rectangles, and captured bitmap sizes use
+pixels on every platform, regardless of desktop display scaling. For example,
+capturing a 1 × 1 rectangle returns exactly one image pixel, including on Retina
+displays. Fractional capture and mouse coordinates round to the nearest pixel.
+
+`screen::scale()` remains available and returns `1.0`. Captured bitmaps also have
+scale `1.0`; `Bitmap::new` still accepts an explicit scale for custom coordinate
+units. macOS point conversions happen only inside the native backend.
+
+This changes the previous point-based coordinate behavior. Callers migrating
+stored point coordinates must multiply them by their previous display scale to
+obtain pixel coordinates.
+
 ## Examples
 
 The following will move the mouse across the screen as a sine wave:

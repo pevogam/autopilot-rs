@@ -9,7 +9,7 @@
 //! controlling the mouse cursor.
 //!
 //! Unless otherwise stated, coordinates are those of a screen coordinate
-//! system, where the origin is at the top left.
+//! system in pixels, where the origin is at the top left.
 
 use crate::geometry::Point;
 use crate::screen;
@@ -103,6 +103,7 @@ pub fn click(button: Button, delay_ms: Option<u64>) {
 }
 
 /// Immediately moves the mouse to the given coordinate.
+/// Fractional pixel coordinates are rounded to the nearest pixel.
 ///
 /// Returns `MouseError` if coordinate is outside the screen boundaries.
 pub fn move_to(point: Point) -> Result<(), MouseError> {
@@ -158,7 +159,7 @@ impl From<Button> for CGMouseButton {
 
 #[cfg(target_os = "macos")]
 fn system_move_to(point: Point) {
-    let point = CGPoint::from(point);
+    let point = CGPoint::from(point.round().scaled(1.0 / crate::internal::macos_scale()));
     let source = CGEventSource::new(HIDSystemState).unwrap();
     let event =
         CGEvent::new_mouse_event(source, CGEventType::MouseMoved, point, CGMouseButton::Left);
@@ -167,14 +168,21 @@ fn system_move_to(point: Point) {
 
 #[cfg(target_os = "macos")]
 fn system_location() -> Point {
+    Point::from(macos_location())
+        .scaled(crate::internal::macos_scale())
+        .round()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_location() -> CGPoint {
     let source = CGEventSource::new(HIDSystemState).unwrap();
     let event = CGEvent::new(source).unwrap();
-    Point::from(event.location())
+    event.location()
 }
 
 #[cfg(target_os = "macos")]
 fn system_toggle(button: Button, down: bool) {
-    let point = CGPoint::from(location());
+    let point = macos_location();
     let source = CGEventSource::new(HIDSystemState).unwrap();
     let event_type = button.event_type(down);
     let event = CGEvent::new_mouse_event(source, event_type, point, CGMouseButton::from(button));
@@ -215,9 +223,10 @@ fn mouse_event_for_button(button: Button, down: bool) -> DWORD {
 fn system_move_to(point: Point) {
     use winapi::ctypes::c_int;
     use winapi::um::winuser::SetCursorPos;
-    let scaled_point = point.scaled(screen::scale()).round();
+    crate::internal::ensure_windows_dpi_aware();
+    let point = point.round();
     unsafe {
-        SetCursorPos(scaled_point.x as c_int, scaled_point.y as c_int);
+        SetCursorPos(point.x as c_int, point.y as c_int);
     };
 }
 
@@ -225,11 +234,12 @@ fn system_move_to(point: Point) {
 fn system_location() -> Point {
     use winapi::shared::windef::POINT;
     use winapi::um::winuser::GetCursorPos;
+    crate::internal::ensure_windows_dpi_aware();
     let mut point: POINT = POINT { x: 0, y: 0 };
     unsafe {
         GetCursorPos(&mut point);
     }
-    Point::from_pixel(f64::from(point.x), f64::from(point.y), screen::scale())
+    Point::new(f64::from(point.x), f64::from(point.y))
 }
 
 #[cfg(windows)]
@@ -279,7 +289,7 @@ impl From<ScrollDirection> for XButton {
 fn system_move_to(point: Point) {
     use scopeguard::guard;
     internal::X_MAIN_DISPLAY.with(|display| unsafe {
-        let scaled_point = point.scaled(screen::scale()).round();
+        let point = point.round();
         let root_window = guard(x11::xlib::XDefaultRootWindow(display.as_ptr()), |w| {
             x11::xlib::XDestroyWindow(display.as_ptr(), w);
         });
@@ -291,8 +301,8 @@ fn system_move_to(point: Point) {
             0,
             0,
             0,
-            scaled_point.x as i32,
-            scaled_point.y as i32,
+            point.x as i32,
+            point.y as i32,
         );
         x11::xlib::XFlush(display.as_ptr());
     });
@@ -320,7 +330,7 @@ fn system_location() -> Point {
             &mut unused_d,
             &mut unused_e,
         );
-        Point::from_pixel(f64::from(x), f64::from(y), screen::scale())
+        Point::new(f64::from(x), f64::from(y))
     })
 }
 
@@ -383,7 +393,7 @@ mod tests {
     #[test]
     fn test_move_to() {
         let size = screen::size();
-        let scale = screen::scale();
+        assert_eq!(screen::scale(), 1.0);
         let mut rng = rng();
         for _ in 0..100 {
             let x: f64 = rng.random_range(0.0..size.width - 1.0);
@@ -393,15 +403,20 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
             let result = mouse::location();
             assert_eq!(
-                target.scaled(scale).round(),
-                result.scaled(scale).round(),
-                "{} does not map to same pixel as {} for scale {} at size {}",
+                target.round(),
+                result,
+                "{} does not map to same pixel as {} at size {}",
                 target,
                 result,
-                scale,
                 size
             );
         }
+        for target in [Point::ZERO, Point::new(size.width - 1.0, size.height - 1.0)] {
+            mouse::move_to(target).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert_eq!(mouse::location(), target);
+        }
+        assert!(mouse::move_to(Point::new(size.width, size.height)).is_err());
     }
 
     fn round_nearest_hundredth(x: f64) -> f64 {

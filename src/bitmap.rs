@@ -23,7 +23,7 @@ use core_graphics::image::CGImage;
 #[cfg(target_os = "macos")]
 use libc;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::internal;
 #[cfg(not(target_os = "macos"))]
 use scopeguard::guard;
@@ -32,7 +32,7 @@ use scopeguard::guard;
 pub struct Bitmap {
     pub image: DynamicImage,
 
-    /// Size of the bitmap in points.
+    /// Size in pixels unless an explicit coordinate scale was supplied to `new`.
     pub size: Size,
 
     pub scale: f64,
@@ -62,8 +62,8 @@ impl std::hash::Hash for Bitmap {
 
 impl Bitmap {
     #[inline]
-    /// Creates a bitmap from the given `DynamicImage`, and scale if given
-    /// (defaults to 1).
+    /// Creates a bitmap using pixel coordinates by default.
+    /// An explicit scale sets the number of image pixels per coordinate unit.
     pub fn new(image: DynamicImage, scale: Option<f64>) -> Bitmap {
         let scale: f64 = scale.unwrap_or(1.0);
         Bitmap {
@@ -441,7 +441,7 @@ pub fn capture_screen() -> ImageResult<Bitmap> {
     capture_screen_portion(Rect::new(Point::ZERO, screen::size()))
 }
 
-/// Returns a screengrab of the given portion of the main display.
+/// Returns a screengrab of the given portion of the main display in pixels.
 pub fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     if !screen::is_rect_visible(rect) {
         Err(ImageError::Limits(LimitError::from_kind(
@@ -455,13 +455,12 @@ pub fn capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
 #[cfg(target_os = "macos")]
 fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     use core_graphics::display::CGDisplay;
-    let scale = screen::scale();
-    let mut rect = rect.scaled(scale).round();
-    let size_pixels = screen::size().scaled(scale).round();
+    let mut rect = rect.round();
+    let size_pixels = screen::size();
     rect.size.width = rect.size.width.min(size_pixels.width - rect.origin.x);
     rect.size.height = rect.size.height.min(size_pixels.height - rect.origin.y);
     // CoreGraphics takes points, but the capture must align to whole pixels.
-    let rect = rect.scaled(1.0 / scale);
+    let rect = rect.scaled(1.0 / internal::macos_scale());
     if let Some(image) = CGDisplay::screenshot(CGRect::from(rect), 0, 0, 0) {
         macos_load_cgimage(&image)
     } else {
@@ -483,8 +482,8 @@ fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     use winapi::um::wingdi::{BITMAPINFO, BITMAPINFOHEADER, BI_RGB};
     use winapi::um::winuser::{GetDC, ReleaseDC};
 
-    let mut rect = rect.scaled(screen::scale()).round();
-    let size_pixels = screen::size().scaled(screen::scale()).round();
+    let mut rect = rect.round();
+    let size_pixels = screen::size();
     rect.size.width = rect.size.width.min(size_pixels.width - rect.origin.x);
     rect.size.height = rect.size.height.min(size_pixels.height - rect.origin.y);
     let bytes_per_pixel: usize = 4;
@@ -574,16 +573,16 @@ fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
         }
     }
 
-    Ok(Bitmap::new(img, Some(screen::scale())))
+    Ok(Bitmap::new(img, None))
 }
 
 #[cfg(target_os = "linux")]
 fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
     internal::X_MAIN_DISPLAY.with(|display| {
-        let mut scaled_rect = rect.scaled(screen::scale()).round();
-        let size_pixels = screen::size().scaled(screen::scale()).round();
-        scaled_rect.size.width = scaled_rect.size.width.min(size_pixels.width - scaled_rect.origin.x);
-        scaled_rect.size.height = scaled_rect.size.height.min(size_pixels.height - scaled_rect.origin.y);
+        let mut rect = rect.round();
+        let size_pixels = screen::size();
+        rect.size.width = rect.size.width.min(size_pixels.width - rect.origin.x);
+        rect.size.height = rect.size.height.min(size_pixels.height - rect.origin.y);
         let root_window = unsafe {
             guard(x11::xlib::XDefaultRootWindow(display.as_ptr()), |w| {
                 x11::xlib::XDestroyWindow(display.as_ptr(), w);
@@ -594,10 +593,10 @@ fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
                 x11::xlib::XGetImage(
                     display.as_ptr(),
                     *root_window,
-                    scaled_rect.origin.x as i32,
-                    scaled_rect.origin.y as i32,
-                    scaled_rect.size.width as u32,
-                    scaled_rect.size.height as u32,
+                    rect.origin.x as i32,
+                    rect.origin.y as i32,
+                    rect.size.width as u32,
+                    rect.size.height as u32,
                     x11::xlib::XAllPlanes(),
                     x11::xlib::ZPixmap,
                 ),
@@ -624,7 +623,7 @@ fn system_capture_screen_portion(rect: Rect) -> ImageResult<Bitmap> {
                 img.put_pixel(x as u32, y as u32, Rgba([r, g, b, 255]));
             }
         }
-        let bmp = Bitmap::new(img, Some(screen::scale()));
+        let bmp = Bitmap::new(img, None);
         Ok(bmp)
     })
 }
@@ -669,7 +668,7 @@ fn macos_load_cgimage(image: &CGImage) -> ImageResult<Bitmap> {
             dynimage.put_pixel(x as u32, y as u32, Rgba([r, g, b, 255]));
         }
     }
-    let bmp = Bitmap::new(dynimage, Some(screen::scale()));
+    let bmp = Bitmap::new(dynimage, None);
     Ok(bmp)
 }
 
@@ -708,7 +707,10 @@ mod tests {
     #[test]
     fn test_capture_screen_portion() {
         let mut uncropped: Bitmap = capture_screen().unwrap();
-        let size_pixels = crate::screen::size().scaled(crate::screen::scale()).round();
+        let size_pixels = crate::screen::size();
+        assert_eq!(crate::screen::scale(), 1.0);
+        assert_eq!(uncropped.scale, 1.0);
+        assert_eq!(uncropped.size, size_pixels);
         assert_eq!(uncropped.image.width(), size_pixels.width as u32);
         assert_eq!(uncropped.image.height(), size_pixels.height as u32);
         for offset in [100.0, 100.25, 100.75] {
@@ -719,14 +721,15 @@ mod tests {
             assert_eq!(portion.image, cropped.image);
         }
 
-        // rounding a last-point capture must not extend beyond the screen
+        // The last screen pixel must produce exactly one image pixel.
         let size = crate::screen::size();
         let rect = Rect::new(
             Point::new(size.width - 1.0, size.height - 1.0),
             Size::new(1.0, 1.0),
         );
         let portion = capture_screen_portion(rect).unwrap();
-        let size_pixels = rect.scaled(crate::screen::scale()).round();
+        assert_eq!(portion.image.dimensions(), (1, 1));
+        let size_pixels = rect.round();
         let cropped = uncropped.image.crop_imm(
             size_pixels.origin.x as u32,
             size_pixels.origin.y as u32,
